@@ -56,3 +56,22 @@ def test_late_runs():
     got = con.execute("""SELECT SK_ID_PREV, first_pos, last_pos, run_length
         FROM late_runs ORDER BY 1, 2""").fetchall()
     assert got == [(1, 2, 3, 2), (1, 5, 7, 3), (2, 1, 1, 1)]
+
+
+def test_client_transitions():
+    """Statement's two credits, a client with two credits, a credit with no months,
+    and an orphan credit (in bureau_balance but not in bureau)."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE bureau (SK_ID_CURR INT, SK_ID_BUREAU INT)")
+    con.executemany("INSERT INTO bureau VALUES (?,?)",
+                    [(100, 1), (100, 2), (200, 3), (200, 4)])
+    con.execute("CREATE TABLE bureau_balance (SK_ID_BUREAU INT, MONTHS_BALANCE INT, STATUS VARCHAR)")
+    con.executemany("INSERT INTO bureau_balance VALUES (?,?,?)", [
+        (1, -1, "C"), (1, -6, "0"), (1, -4, "2"), (1, -5, "1"), (1, -2, "0"),  # month -3 missing
+        (2, -3, "0"), (2, -1, "1"), (2, -4, "0"), (2, -2, "0"),
+        (3, -2, "X"), (3, -3, "0"), (3, -1, "0"),
+        (9, -2, "0"), (9, -1, "1")])                                           # orphan credit
+    con.execute(Path("sql/22_client_transitions.sql").read_text(encoding="utf-8"))
+    got = con.execute("SELECT * FROM client_transitions ORDER BY 1, 2, 3").fetchall()
+    assert got == [(100, "0", "0", 2), (100, "0", "1", 2), (100, "0", "C", 1),
+                   (100, "1", "2", 1), (200, "0", "X", 1), (200, "X", "0", 1)]
