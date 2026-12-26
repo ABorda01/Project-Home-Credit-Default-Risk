@@ -42,6 +42,94 @@ ORDER BY 1, 2, 3
 LIMIT 20;
 
 
+-- Share of late installments: 10.3 %
+
+SELECT SUM(CASE WHEN days_late > 0 THEN 1 ELSE 0 END) / COUNT(*) AS late_proportion
+FROM installment_status;
+
+-- Count completed in more than one payment:  577571 
+SELECT COUNT(*)
+FROM installment_status
+WHERE n_payments > 1 AND completion_day IS NOT NULL;
+
+-- How does lateness change with the installment number?
+
+SELECT NUM_INSTALMENT_NUMBER, 
+ROUND(100 * SUM(CASE WHEN days_late > 0 THEN 1 ELSE 0 END) / COUNT(*), 2) AS percetange_late_n,
+ROUND(AVG(days_late), 2) AS avg_lateness,
+COUNT(*) AS sample_size
+FROM installment_status
+GROUP BY 1;
+
+
+
+
+-- 4.2 late_runs: streaks of consecutive late installments within each loan.
+-- Installments are put in time order by due date (not by installment number,
+-- which can restart when the payment calendar changes).
+-- Each unbroken streak of late installments becomes one row: the loan, the client,
+-- where the streak starts and ends, and how many installments it lasts.
+
+
+
+WITH subt AS (
+    SELECT r.SK_ID_PREV, r.SK_ID_CURR, r.run_id,
+    MIN(r.pos) AS first_pos, MAX(r.pos) AS last_pos,
+    COUNT(*) AS run_length, MAX(r.due) AS last_due
+    FROM (
+        SELECT s.SK_ID_PREV, s.SK_ID_CURR, s.pos, s.due, s.days_late,
+        SUM(s.start_streak) OVER (PARTITION BY s.SK_ID_PREV ORDER BY s.pos) AS run_id
+        FROM (
+            SELECT SK_ID_PREV, SK_ID_CURR, due, days_late,
+            ROW_NUMBER() OVER w AS pos,
+            CASE WHEN days_late > 0 AND COALESCE(LAG(days_late, 1) OVER w, 0) = 0
+                THEN 1 ELSE 0 END AS start_streak
+            FROM installment_status
+            WINDOW w AS (PARTITION BY SK_ID_PREV
+                ORDER BY due, NUM_INSTALMENT_VERSION, NUM_INSTALMENT_NUMBER)
+            ) AS s
+        ) AS r
+    WHERE r.days_late > 0 -- guarantees that groupping by run_id keeps only streak length
+    GROUP BY r.SK_ID_PREV, r.SK_ID_CURR, r.run_id),
+
+clients AS (                          -- one row per client
+    SELECT SK_ID_CURR, MAX(run_length) AS max_length,
+    COUNT(*) AS num_runs, MAX(last_due) AS last_run_end
+    FROM subt
+    GROUP BY SK_ID_CURR)
+
+SELECT c.SK_ID_CURR, c.max_length, c.num_runs,
+COUNT(i.SK_ID_PREV) AS n_aft_lastRun
+FROM clients AS c
+LEFT JOIN installment_status AS i ON i.SK_ID_CURR = c.SK_ID_CURR
+    AND i.due > c.last_run_end
+GROUP BY c.SK_ID_CURR, c.max_length, c.num_runs;
+
+
+
+
+
+-- 4.3 client_transitions: month-to-month moves between delinquency states of
+-- credits at other lenders (bureau_balance).
+-- Each month's status of a credit is paired with its status in the following month,
+-- only when that next month is actually recorded (exactly one month later).
+-- Moves are counted per client and per (from-state, to-state) pair, over the states
+-- 0-5, C (closed) and X (unknown).
+-- Adding these counts over all clients and dividing each row by its total gives the
+-- monthly transition matrix.
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

@@ -41,3 +41,18 @@ def test_installment_status_edge_cases():
         (5, 30, 1, 1, -100,  -40, 200.0,  10.0)]   # ...extra payment later must not count
     assert build(rows) == [(5, 1, 0, 0.0), (7, 1, 0, 0.0), (7, 2, 20, 0.0), (7, 3, 0, 0.0),
                            (7, 4, 20, 0.0), (8, 1, 45, 300.0), (8, 2, 15, 200.0)]
+
+
+def test_late_runs():
+    """Statement's example (loan 1) plus a loan whose first installment is late (loan 2)."""
+    con = duckdb.connect()
+    con.execute("""CREATE TABLE installment_status (SK_ID_PREV INT, SK_ID_CURR INT,
+        NUM_INSTALMENT_VERSION INT, NUM_INSTALMENT_NUMBER INT, due INT, days_late INT)""")
+    late = [0, 1, 1, 0, 1, 1, 1, 0]   # late flags by position, from the statement
+    rows = [(1, 10, 1, k + 1, -30 * (len(late) - k), 5 * f) for k, f in enumerate(late)]
+    rows += [(2, 10, 1, 1, -100, 4), (2, 10, 1, 2, -70, 0)]
+    con.executemany("INSERT INTO installment_status VALUES (?,?,?,?,?,?)", rows)
+    con.execute(Path("sql/21_late_runs.sql").read_text(encoding="utf-8"))
+    got = con.execute("""SELECT SK_ID_PREV, first_pos, last_pos, run_length
+        FROM late_runs ORDER BY 1, 2""").fetchall()
+    assert got == [(1, 2, 3, 2), (1, 5, 7, 3), (2, 1, 1, 1)]
