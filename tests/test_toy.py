@@ -1,0 +1,43 @@
+from pathlib import Path
+import duckdb
+
+SQL = Path("sql/20_installment_status.sql")
+
+def build(rows):
+    """Load toy payments into an empty in-memory database and run the SQL file."""
+    con = duckdb.connect()
+    con.execute("""CREATE TABLE installments_payments (SK_ID_PREV INT, SK_ID_CURR INT,
+        NUM_INSTALMENT_VERSION INT, NUM_INSTALMENT_NUMBER INT, DAYS_INSTALMENT INT,
+        DAYS_ENTRY_PAYMENT INT, AMT_INSTALMENT DOUBLE, AMT_PAYMENT DOUBLE)""")
+    con.executemany("INSERT INTO installments_payments VALUES (?,?,?,?,?,?,?,?)", rows)
+    con.execute(SQL.read_text(encoding="utf-8"))
+    return con.execute("""SELECT SK_ID_PREV, NUM_INSTALMENT_NUMBER, days_late, shortfall
+        FROM installment_status ORDER BY 1, 2""").fetchall()
+
+def test_installment_status_statement_example():
+    rows = [  # prev, curr, version, number, due, paid on, prescribed, paid
+        (1, 10, 1, 1,  -90,  -92, 100.0, 100.0),
+        (1, 10, 1, 2,  -60,  -62, 100.0,  60.0),   # paid in two parts...
+        (1, 10, 1, 2,  -60,  -50, 100.0,  40.0),   # ...completed 10 days late
+        (1, 10, 1, 3,  -30,  -20, 100.0,  50.0),   # never completed
+        (2, 10, 1, 1, -200, None,  50.0,  None),   # never paid
+        (2, 10, 1, 2, -170, -170,  50.0,  50.0)]
+    assert build(rows) == [(1, 1, 0, 0.0), (1, 2, 10, 0.0), (1, 3, 30, 50.0),
+                           (2, 1, 200, 50.0), (2, 2, 0, 0.0)]
+
+def test_installment_status_edge_cases():
+    rows = [
+        (7, 20, 1, 1, -120, -125, 200.0, 200.0),   # paid early
+        (7, 20, 1, 2,  -90,  -80, 200.0,  50.0),   # three parts, rows out of order
+        (7, 20, 1, 2,  -90,  -95, 200.0, 100.0),
+        (7, 20, 1, 2,  -90,  -70, 200.0,  50.0),
+        (7, 20, 1, 3,  -60,  -60, 200.0, 120.0),   # two payments on the same day
+        (7, 20, 1, 3,  -60,  -60, 200.0,  80.0),
+        (7, 20, 1, 4,  -30,  -10, 200.0, 250.0),   # overpaid, late
+        (8, 20, 2, 1,  -45, None, 300.0,  None),   # never paid
+        (8, 20, 2, 2,  -15,   -5, 300.0, 100.0),   # partly paid
+        (9, 20, 0, 1,  -20,  -20, 500.0, 500.0),   # credit card: excluded
+        (5, 30, 1, 1, -100, -100, 200.0, 200.0),   # complete on the due day...
+        (5, 30, 1, 1, -100,  -40, 200.0,  10.0)]   # ...extra payment later must not count
+    assert build(rows) == [(5, 1, 0, 0.0), (7, 1, 0, 0.0), (7, 2, 20, 0.0), (7, 3, 0, 0.0),
+                           (7, 4, 20, 0.0), (8, 1, 45, 300.0), (8, 2, 15, 200.0)]
