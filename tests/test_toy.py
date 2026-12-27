@@ -75,3 +75,28 @@ def test_client_transitions():
     got = con.execute("SELECT * FROM client_transitions ORDER BY 1, 2, 3").fetchall()
     assert got == [(100, "0", "0", 2), (100, "0", "1", 2), (100, "0", "C", 1),
                    (100, "1", "2", 1), (200, "0", "X", 1), (200, "X", "0", 1)]
+
+
+def test_loan_ever30():
+    """Statement's loans A-D plus: 29 vs 30 days late (E), a never-paid installment (F),
+    rounding up to the next month (G) and a loan going bad after month 12 (H)."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE installment_status (SK_ID_PREV INT, SK_ID_CURR INT, due DOUBLE, days_late DOUBLE)")
+    con.executemany("INSERT INTO installment_status VALUES (?,?,?,?)", [
+        (1, 10, -400, 0), (1, 10, -370, 12), (1, 10, -340, 45), (1, 10, -310, 0),   # A
+        (2, 10, -400, 0), (2, 10, -370, 0),                                          # B
+        (3, 20, -390, 31), (3, 20, -360, 0),                                         # C
+        (4, 20, -100, 60),                                                           # D
+        (5, 30, -800, 0), (5, 30, -770, 29), (5, 30, -740, 0),
+        (5, 30, -710, 30), (5, 30, -680, 40),                                        # E
+        (6, 30, -500, 0), (6, 30, -470, 470),                                        # F
+        (7, 40, -365, 0), (7, 40, -340, 35),                                         # G
+        (8, 40, -800, 0), (8, 40, -400, 40)])                                        # H
+    con.execute("CREATE TABLE previous_application (SK_ID_PREV INT, NAME_CONTRACT_TYPE VARCHAR)")
+    con.executemany("INSERT INTO previous_application VALUES (?,?)",
+                    [(k, "Cash loans" if k in (1, 3, 6, 7) else "Consumer loans") for k in range(1, 9)])
+    con.execute(Path("sql/23_loan_ever30.sql").read_text(encoding="utf-8"))
+    got = con.execute("""SELECT SK_ID_PREV, first_30, months_to_30, yrs_before_app
+        FROM loan_ever30 ORDER BY 1""").fetchall()
+    assert got == [(1, -310, 3, 1), (2, None, None, 1), (3, -360, 1, 1), (4, -70, 1, 0),
+                   (5, -680, 4, 2), (6, -440, 2, 1), (7, -310, 2, 1), (8, -370, 15, 2)]
