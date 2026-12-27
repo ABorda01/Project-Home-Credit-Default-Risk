@@ -100,3 +100,37 @@ def test_loan_ever30():
         FROM loan_ever30 ORDER BY 1""").fetchall()
     assert got == [(1, -310, 3, 1), (2, None, None, 1), (3, -360, 1, 1), (4, -70, 1, 0),
                    (5, -680, 4, 2), (6, -440, 2, 1), (7, -310, 2, 1), (8, -370, 15, 2)]
+
+
+def test_feat_delinquency():
+    """Client 1: sometimes late on two loans. 2: never late. 3: no installments.
+    4: bureau months but none in state 0. 5: no history at all (test client)."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE application_train AS SELECT * FROM (VALUES (1), (2), (3), (4)) t(SK_ID_CURR)")
+    con.execute("CREATE TABLE application_test AS SELECT * FROM (VALUES (5)) t(SK_ID_CURR)")
+    con.execute("""CREATE TABLE installment_status (SK_ID_PREV INT, SK_ID_CURR INT,
+        due DOUBLE, days_late DOUBLE, shortfall DOUBLE)""")
+    con.executemany("INSERT INTO installment_status VALUES (?,?,?,?,?)", [
+        (11, 1, -150, 0, 0), (11, 1, -120, 5, 0), (11, 1, -90, 8, 0), (11, 1, -60, 0, 0),
+        (11, 1, -30, 30, 50), (12, 1, -10, 0, 0),
+        (21, 2, -90, 0, 0), (21, 2, -60, 0, 0), (21, 2, -30, 0, 0),
+        (41, 4, -60, 15, 0)])
+    con.execute("""CREATE TABLE late_runs (SK_ID_PREV INT, SK_ID_CURR INT, run_id INT,
+        first_pos INT, last_pos INT, run_length INT, last_due DOUBLE)""")
+    con.executemany("INSERT INTO late_runs VALUES (?,?,?,?,?,?,?)", [
+        (11, 1, 1, 2, 3, 2, -90), (11, 1, 2, 5, 5, 1, -30), (41, 4, 1, 1, 1, 1, -60)])
+    con.execute("CREATE TABLE client_transitions (SK_ID_CURR INT, s_from VARCHAR, s_to VARCHAR, n INT)")
+    con.executemany("INSERT INTO client_transitions VALUES (?,?,?,?)", [
+        (1, "0", "0", 8), (1, "0", "1", 2), (1, "1", "0", 1), (2, "0", "0", 5),
+        (3, "0", "0", 3), (3, "0", "1", 1), (4, "X", "X", 4), (4, "C", "C", 2)])
+    con.execute(Path("sql/24_feat_delinquency.sql").read_text(encoding="utf-8"))
+    got = con.execute("""SELECT SK_ID_CURR, ROUND(share_late, 3), ROUND(avg_days_late, 3),
+        max_days_late, total_shortfall, longest_run, n_runs, instal_since_lrun,
+        ROUND(rate_0_to_1, 3), months_in_0
+        FROM feat_delinquency ORDER BY 1""").fetchall()
+    assert got == [
+        (1, 0.5, 7.167, 30, 50, 2, 2, 1, 0.2, 10),
+        (2, 0.0, 0.0, 0, 0, 0, 0, None, 0.0, 5),
+        (3, None, None, None, None, None, None, None, 0.25, 4),
+        (4, 1.0, 15.0, 15, 0, 1, 1, 0, None, 0),
+        (5, None, None, None, None, None, None, None, None, None)]

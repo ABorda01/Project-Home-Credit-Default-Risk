@@ -2,8 +2,12 @@
 -- See: https://github.com/ABorda01/Project-Home-Credit-Default-Risk
 
 
--- DELINQUENCY ANALYSIS:
 
+-- ###################################
+-- ###################################
+-- DELINQUENCY ANALYSIS:
+-- ###################################
+-- ###################################
 
 -- 4.1 installment_status: one row per installment of non-card loans.
 -- First, a running total of what was paid on each installment, day by day
@@ -108,7 +112,6 @@ GROUP BY c.SK_ID_CURR, c.max_length, c.num_runs;
 
 
 
-
 -- 4.3 client_transitions: month-to-month moves between delinquency states of
 -- credits at other lenders (bureau_balance).
 -- Each month's status of a credit is paired with its status in the following month,
@@ -134,7 +137,6 @@ GROUP BY t.SK_ID_CURR, t.s_from, t.s_to;
 
 
 
-
 -- 4.4 loan_ever30: when, if ever, each Home Credit loan first became 30 days past due.
 -- One row per loan: its client, product type, the due date of its first installment
 -- (the loan's start), and the first day any installment was 30 or more days overdue
@@ -142,11 +144,6 @@ GROUP BY t.SK_ID_CURR, t.s_from, t.s_to;
 -- how long before the application the loan started.
 -- The cumulative curves (share of loans that have reached 30 days past due by each
 -- month of age) are computed from this table, for a chosen observation window.
-
-
-
-
-
 
 WITH flag30 AS (
     SELECT i.SK_ID_PREV, ap.NAME_CONTRACT_TYPE, i.SK_ID_CURR, i.days_late, i.due,
@@ -165,6 +162,70 @@ FROM (
 
 
 
+-- 4.5 feat_delinquency: one row per client (current application) with features built
+-- from the delinquency analysis, for model set 3 in section 5.
+-- From installment_status: share of installments paid late, average and maximum days
+-- late, total amount never paid.
+-- From late_runs: longest run of consecutive late installments, number of runs, and
+-- installments due since the last run ended.
+-- From client_transitions: the client's own rate of moving from current (0) to 1-30
+-- days past due on credits at other lenders.
+-- Each source is summarised per client first, then joined to the list of all clients.
+-- A client with no history in a source keeps empty values there; a client with history
+-- but never late gets zeros. "Never late" and "no history" stay different.
+
+
+
+
+WITH clients AS (
+    SELECT SK_ID_CURR FROM application_train
+    UNION
+    SELECT SK_ID_CURR FROM application_test),
+
+-- share of late installments, avg and max days late, total shortfall
+t1 AS (
+    SELECT SK_ID_CURR,
+    SUM(CASE WHEN days_late > 0 THEN 1 ELSE 0 END) / COUNT(*) AS share_late,
+    AVG(days_late) AS avg_days_late, MAX(days_late) AS max_days_late,
+    SUM(shortfall) AS total_shortfall
+    FROM installment_status
+    GROUP BY 1),
+
+-- longest late run, number of runs, end of the last run
+t2 AS (
+    SELECT SK_ID_CURR,
+    MAX(run_length) AS longest_run,
+    COUNT(*) AS n_runs,
+    MAX(last_due) AS last_run_end
+    FROM late_runs
+    GROUP BY SK_ID_CURR),
+
+-- installments due after the last run ended (0 if the last run is the latest installment)
+t3 AS (
+    SELECT t2.SK_ID_CURR, COUNT(i.due) AS instal_since_lrun
+    FROM t2
+    LEFT JOIN installment_status AS i ON i.SK_ID_CURR = t2.SK_ID_CURR
+        AND i.due > t2.last_run_end
+    GROUP BY t2.SK_ID_CURR),
+
+-- own 0 -> 1 rate on bureau credits: moves from 0 to 1 over all moves from 0
+t4 AS (
+    SELECT SK_ID_CURR,
+    SUM(CASE WHEN s_from = '0' THEN n ELSE 0 END) AS months_in_0,
+    SUM(CASE WHEN s_from = '0' AND s_to = '1' THEN n ELSE 0 END)
+        / NULLIF(SUM(CASE WHEN s_from = '0' THEN n ELSE 0 END), 0) AS rate_0_to_1
+    FROM client_transitions
+    GROUP BY 1)
+
+SELECT c.SK_ID_CURR, t1.share_late, t1.avg_days_late, t1.max_days_late, t1.total_shortfall,
+CASE WHEN t1.SK_ID_CURR IS NOT NULL THEN COALESCE(t2.longest_run, 0) END AS longest_run,
+CASE WHEN t1.SK_ID_CURR IS NOT NULL THEN COALESCE(t2.n_runs, 0) END AS n_runs,
+t3.instal_since_lrun, t4.rate_0_to_1, t4.months_in_0
+FROM clients AS c
+LEFT JOIN t1 ON t1.SK_ID_CURR = c.SK_ID_CURR
+LEFT JOIN t2 ON t2.SK_ID_CURR = c.SK_ID_CURR
+LEFT JOIN t3 ON t3.SK_ID_CURR = c.SK_ID_CURR
+LEFT JOIN t4 ON t4.SK_ID_CURR = c.SK_ID_CURR;
 
 
 
