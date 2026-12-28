@@ -16,7 +16,8 @@ def load(raw=Path("data/raw"), db=Path("data/homecredit.duckdb"), expected=EXPEC
         start = time.time()
         csv = (raw / f"{table}.csv").as_posix()
         con.execute(f"CREATE OR REPLACE TABLE {table.lower()} AS "
-                    f"SELECT * FROM read_csv('{csv}', sample_size=-1)")
+                    f"SELECT * FROM read_csv('{csv}', sample_size=-1, "
+                    f"auto_type_candidates=['BIGINT', 'DOUBLE', 'VARCHAR'])")   # Yes/No stays text, as in pandas
         got = con.execute(f"SELECT count(*) FROM {table.lower()}").fetchone()[0]
         assert got == n, f"{table}: {got:,} rows, expected {n:,}"
         print(f"{table.lower():<25} {got:>12,} rows  ({time.time() - start:.0f} s)")
