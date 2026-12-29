@@ -228,3 +228,5 @@ POS_CASH_balance.csv
 previous_application.csv
 
 data/
+
+woe_cache/
